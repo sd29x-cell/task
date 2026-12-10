@@ -35,6 +35,7 @@ html.dark {
   color-scheme: dark;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg); color: var(--tx); }
 body { font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; min-height: 100vh; overscroll-behavior-y: none; }
 button, input { font: inherit; color: inherit; }
@@ -120,6 +121,23 @@ html.dark .seg .n { background: rgba(0,0,0,.25); }
 .chip.on { box-shadow: 0 0 0 2px var(--rz), 0 0 0 3.5px var(--sel); color: var(--tx); }
 .chip.cat-iu { --sel: var(--c-iu); } .chip.cat-i { --sel: var(--c-i); } .chip.cat-u { --sel: var(--c-u); } .chip.cat-n { --sel: var(--c-n); }
 
+.share { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.share .lbl2 { font-size: 12px; color: var(--mu); margin-right: 2px; display: inline-flex; align-items: center; gap: 4px; }
+.chip.person { --sel: var(--mi); }
+.chip.person.on { background: var(--mi); color: var(--mt); box-shadow: 0 0 8px var(--gl); }
+.chip.person.full { opacity: .7; }
+.shared-ic { color: var(--mu); font-size: 16px; }
+
+/* люди с доступом */
+.people { display: flex; flex-direction: column; gap: 10px; max-height: 55vh; overflow-y: auto; margin: 0 -4px; padding: 4px; }
+.person-row { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.person-row .nm { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+.person-row .nm span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person-row .chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.ava { width: 34px; height: 34px; border-radius: 12px; background: var(--in); box-shadow: inset 2px 2px 5px var(--sd), inset -2px -2px 5px var(--hl);
+  display: flex; align-items: center; justify-content: center; color: var(--mu); font-size: 18px; flex-shrink: 0; }
+.hint { font-size: 13px; color: var(--mu); line-height: 1.45; }
+
 .foot { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--mu); }
 .foot .when { margin-right: auto; }
 .sb { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 16px; color: var(--mu);
@@ -189,6 +207,7 @@ html.dark .seg .n { background: rgba(0,0,0,.25); }
   <div class="top">
     <h1>Задачи</h1>
     <div class="acts">
+      <button id="peopleBtn" class="rb" title="Доступ для других людей" hidden><i class="ti ti-users"></i></button>
       <button id="themeBtn" class="rb" title="Тема"><i class="ti ti-moon"></i></button>
       <a id="journal" class="rb" target="_blank" rel="noopener" title="Журнал в Google Таблицах"><i class="ti ti-table"></i></a>
     </div>
@@ -231,6 +250,14 @@ html.dark .seg .n { background: rgba(0,0,0,.25); }
   <button class="big" id="addBtn" disabled>Добавить</button>
 </div>
 
+<div id="peopleSheet" class="sheet" hidden>
+  <div class="grab"></div>
+  <h3><span>Доступ</span><button class="sb" data-close title="Закрыть"><i class="ti ti-x"></i></button></h3>
+  <div class="people" id="peopleList"></div>
+  <div class="hint">Чтобы добавить человека, попросите его написать вашему боту <b>/start</b> — вам придёт запрос с кнопками.
+    Отдельной задачей можно поделиться в самой задаче: раскройте её и нажмите на имя в строке «Доступ».</div>
+</div>
+
 <div id="status" class="status"></div>
 <div id="toast" class="toast" hidden></div>
 
@@ -245,6 +272,7 @@ let loaded = false;
 let tab = store('tab') || 'ksk';
 let view = 'active';
 let newCat = 'i';
+let role = 'owner'; // 'guest' — человек, которому открыли вкладку или отдельные задачи
 const opened = new Set();
 const completing = new Set();
 
@@ -277,6 +305,16 @@ const fmt = (iso) => { const d = new Date(iso); return `${pad(d.getDate())}.${pa
 const byId = (id) => state.tasks.find((t) => t.id === id);
 const activeIn = (tb) => state.tasks.filter((t) => t.tab === tb && !t.doneAt && !t.deletedAt);
 const isToday = (iso) => iso && new Date(iso).toDateString() === new Date().toDateString();
+
+// ---------- кто я и что мне видно ----------
+const me = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+const myName = me ? ([me.first_name, me.last_name].filter(Boolean).join(' ') || (me.username ? '@' + me.username : '')) : '';
+const isOwner = () => role === 'owner';
+const guests = () => (isOwner() && state.settings.guests) || [];
+const guestTabs = () => (isOwner() ? Object.keys(TAB_NAME) : (state.settings.tabs || []));
+const visibleTabs = () => Object.keys(TAB_NAME).filter((tb) => guestTabs().includes(tb) || state.tasks.some((t) => t.tab === tb && !t.deletedAt));
+const canCreate = () => guestTabs().includes(tab);
+const who = (name) => (name && name !== myName ? ' · ' + name : '');
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -382,7 +420,7 @@ async function flush() {
   inFlight = true;
   setStatus('Сохраняю…');
   try {
-    state.settings = { ...state.settings, tz: Intl.DateTimeFormat().resolvedOptions().timeZone };
+    if (isOwner()) state.settings = { ...state.settings, tz: Intl.DateTimeFormat().resolvedOptions().timeZone };
     const payload = JSON.stringify(state);
     const res = await api('saveState', payload, state.rev);
     if (res && res.conflict) {
@@ -419,6 +457,7 @@ async function sync() {
     snapshot(state);
     for (const id of [...opened]) if (!byId(id)) opened.delete(id);
     render();
+    if (!$('#peopleSheet').hidden) renderPeople();
   } catch (e) {}
 }
 setInterval(sync, 60000);
@@ -437,6 +476,7 @@ const LOAD_ERRORS = {
   no_token: 'Сервер не настроен: не задан BOT_TOKEN в свойствах скрипта.',
   bad_signature: 'Подпись Telegram не прошла проверку: BOT_TOKEN в свойствах скрипта не совпадает с ботом.',
   expired: 'Сессия устарела. Закройте и снова откройте трекер.',
+  not_allowed: 'Нет доступа. Напишите боту /start — владелец трекера получит запрос.',
 };
 const showMessage = (text) => { const m = el('div', 'loading'); m.append(icon('alert-circle'), text); m.firstChild.style.fontSize = '40px'; board.replaceChildren(m); };
 
@@ -445,14 +485,15 @@ async function load() {
   if (!tg || !tg.initData) { showMessage(LOAD_ERRORS.no_init_data); return; }
   try {
     const init = await api('getInitial');
+    role = init.role === 'guest' ? 'guest' : 'owner';
     state = normalize(JSON.parse(init.state));
     snapshot(state);
-    $('#journal').href = init.sheetUrl;
+    if (init.sheetUrl) $('#journal').href = init.sheetUrl;
+    $('#journal').hidden = !isOwner();
+    $('#peopleBtn').hidden = !isOwner();
     loaded = true;
   } catch (e) {
-    showMessage(e.code === 'not_allowed'
-      ? `Нет доступа. Ваш Telegram ID: ${e.userId}. Добавьте его в ALLOWED_IDS.`
-      : LOAD_ERRORS[e.code] || 'Не удалось загрузить задачи. Закройте и снова откройте трекер.');
+    showMessage(LOAD_ERRORS[e.code] || 'Не удалось загрузить задачи. Закройте и снова откройте трекер.');
     return;
   }
   render();
@@ -484,6 +525,7 @@ function taskEl(t) {
   hd.append(el('span', `stripe s-${t.cat}`), box, tl);
   const total = (t.items || []).length;
   if (total) { const c = el('span', 'cnt'); c.append(icon('list'), `${t.items.filter((i) => i.done).length}/${total}`); hd.append(c); }
+  if (isOwner() && sharedWith(t).length) { const s = icon('users'); s.classList.add('shared-ic'); s.title = 'Есть доступ: ' + sharedWith(t).map((g) => g.name).join(', '); hd.append(s); }
   hd.append(icon('chevron-down'));
   hd.lastChild.classList.add('chev');
   card.append(hd);
@@ -514,12 +556,37 @@ function taskEl(t) {
     const foot = el('div', 'foot');
     const rename = el('button', 'sb'); rename.dataset.act = 'rename'; rename.title = 'Переименовать'; rename.append(icon('pencil'));
     const del = el('button', 'sb danger'); del.dataset.act = 'delete'; del.title = 'Удалить'; del.append(icon('trash'));
-    foot.append(el('span', 'when', `Поставлена ${fmt(t.createdAt)}`), rename, del);
+    foot.append(el('span', 'when', `Поставлена ${fmt(t.createdAt)}${who(t.createdBy)}`), rename);
+    if (isOwner()) foot.append(del);
     if (total) body.append(ul);
-    body.append(field, catChips(t.cat, 'cat'), foot);
+    body.append(field, catChips(t.cat, 'cat'));
+    if (guests().length) body.append(shareRow(t));
+    body.append(foot);
     card.append(body);
   }
   return card;
+}
+
+// у кого есть доступ к задаче: вся вкладка или именно эта задача
+const hasTab = (g, t) => (g.tabs || []).includes(t.tab);
+const hasTask = (g, t) => (t.shared || []).map(String).includes(String(g.id));
+const sharedWith = (t) => guests().filter((g) => hasTab(g, t) || hasTask(g, t));
+
+function shareRow(t) {
+  const row = el('div', 'share');
+  const lbl = el('span', 'lbl2');
+  lbl.append(icon('users'), 'Доступ');
+  row.append(lbl);
+  for (const g of guests()) {
+    const full = hasTab(g, t);
+    const on = full || hasTask(g, t);
+    const b = el('button', 'chip person' + (on ? ' on' : '') + (full ? ' full' : ''));
+    b.dataset.share = g.id;
+    b.title = full ? `Открыта вся вкладка «${TAB_NAME[t.tab]}»` : on ? 'Закрыть доступ к задаче' : 'Поделиться задачей';
+    b.append(icon(on ? 'user-check' : 'user-plus'), g.name);
+    row.append(b);
+  }
+  return row;
 }
 
 function doneEl(t) {
@@ -531,7 +598,7 @@ function doneEl(t) {
   box.dataset.act = 'restore';
   box.append(icon('check'));
   const tl = el('div', 'tl');
-  tl.append(el('div', 'title', t.title), el('div', 'sub', `Выполнена ${fmt(t.doneAt)}`));
+  tl.append(el('div', 'title', t.title), el('div', 'sub', `Выполнена ${fmt(t.doneAt)}${who(t.doneBy)}`));
   hd.append(el('span', `stripe s-${t.cat}`), box, tl);
   card.append(hd);
   return card;
@@ -544,13 +611,23 @@ function empty(ic, text) {
 }
 
 function render(focus) {
+  const tabs = visibleTabs();
+  if (loaded && tabs.length && !tabs.includes(tab)) tab = tabs[0];
   document.querySelectorAll('.seg button').forEach((b) => {
+    b.hidden = loaded && !tabs.includes(b.dataset.tab);
     b.classList.toggle('on', b.dataset.tab === tab);
     $('.n', b).textContent = activeIn(b.dataset.tab).length || '';
   });
+  $('.seg').hidden = loaded && tabs.length < 2;
+  $('#fab').style.visibility = !loaded || canCreate() ? '' : 'hidden';
   document.querySelectorAll('.nav [data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === view));
   $('.legend').hidden = view !== 'active';
   renderTags();
+
+  if (loaded && !tabs.length) {
+    board.replaceChildren(empty('lock-open', 'Вам пока ничего не открыли. Когда владелец поделится задачами, бот пришлёт сообщение.'));
+    return;
+  }
 
   if (view === 'done') {
     const list = state.tasks.filter((t) => t.tab === tab && t.doneAt && !t.deletedAt)
@@ -560,7 +637,7 @@ function render(focus) {
   }
 
   const list = activeIn(tab).sort((a, b) => ORDER[a.cat] - ORDER[b.cat] || a.createdAt.localeCompare(b.createdAt));
-  board.replaceChildren(...(list.length ? list.map(taskEl) : [empty('confetti', 'Задач нет — нажмите «+», чтобы добавить')]));
+  board.replaceChildren(...(list.length ? list.map(taskEl) : [empty('confetti', canCreate() ? 'Задач нет — нажмите «+», чтобы добавить' : 'Открытых задач нет')]));
 
   if (focus) {
     const target = $(`[data-id="${focus.id}"] ${focus.sel}`, board);
@@ -570,7 +647,7 @@ function render(focus) {
 
 // ---------- новая задача ----------
 function openSheet() {
-  if (!loaded) return;
+  if (!loaded || !canCreate()) return;
   newCat = 'i';
   $('#sheetTitle').textContent = 'Новая задача · ' + TAB_NAME[tab];
   $('#newCats').replaceWith(Object.assign(catChips(newCat, 'newcat'), { id: 'newCats' }));
@@ -583,6 +660,7 @@ function openSheet() {
 function closeSheet() {
   $('#scrim').hidden = true;
   $('#sheet').hidden = true;
+  $('#peopleSheet').hidden = true;
   $('#newTitle').blur();
 }
 function createTask() {
@@ -591,7 +669,7 @@ function createTask() {
   state.seq = Math.max(state.seq || 0, ...state.tasks.map((t) => t.num || 0), 0) + 1;
   state.tasks.push({
     id: uid(), num: state.seq, tab, title, cat: newCat, items: [],
-    createdAt: new Date().toISOString(), doneAt: null, deletedAt: null,
+    createdAt: new Date().toISOString(), createdBy: myName || undefined, doneAt: null, deletedAt: null,
   });
   closeSheet();
   view = 'active';
@@ -616,6 +694,66 @@ $('#sheet').addEventListener('click', (e) => {
   $('#sheet').querySelectorAll('[data-newcat]').forEach((b) => b.classList.toggle('on', b === c));
 });
 
+// ---------- люди с доступом (только владелец) ----------
+function renderPeople() {
+  const list = $('#peopleList');
+  const gs = guests();
+  if (!gs.length) {
+    list.replaceChildren(el('div', 'hint', 'Пока никому не открыт доступ.'));
+    return;
+  }
+  list.replaceChildren(...gs.map((g) => {
+    const row = el('div', 'person-row rz');
+    row.dataset.guest = g.id;
+    const nm = el('div', 'nm');
+    const ava = el('div', 'ava'); ava.append(icon('user'));
+    const rm = el('button', 'sb danger'); rm.dataset.gact = 'remove'; rm.title = 'Закрыть доступ'; rm.append(icon('user-minus'));
+    nm.append(ava, el('span', '', g.name), rm);
+    const chips = el('div', 'chips');
+    for (const [key, label] of Object.entries(TAB_NAME)) {
+      const on = (g.tabs || []).includes(key);
+      const b = el('button', 'chip person' + (on ? ' on' : ''));
+      b.dataset.gtab = key;
+      b.append(icon(on ? 'folder-open' : 'folder'), 'Вкладка ' + label);
+      chips.append(b);
+    }
+    const n = state.tasks.filter((t) => !t.deletedAt && !t.doneAt && hasTask(g, t)).length;
+    chips.append(el('span', 'mu', n ? `+ отдельных задач: ${n}` : ''));
+    chips.lastChild.style.cssText = 'font-size:12px;color:var(--mu)';
+    row.append(nm, chips);
+    return row;
+  }));
+}
+$('#peopleBtn').addEventListener('click', () => {
+  if (!loaded || !isOwner()) return;
+  renderPeople();
+  $('#scrim').hidden = false;
+  $('#peopleSheet').hidden = false;
+});
+$('#peopleSheet').addEventListener('click', (e) => {
+  if (e.target.closest('[data-close]')) { closeSheet(); return; }
+  const row = e.target.closest('[data-guest]');
+  if (!row) return;
+  const g = guests().find((x) => String(x.id) === row.dataset.guest);
+  if (!g) return;
+  const tb = e.target.closest('[data-gtab]');
+  if (tb) {
+    const k = tb.dataset.gtab;
+    g.tabs = (g.tabs || []).includes(k) ? g.tabs.filter((x) => x !== k) : (g.tabs || []).concat(k);
+  } else if (e.target.closest('[data-gact="remove"]')) {
+    if (!confirm(`Закрыть доступ для «${g.name}»?\nОн больше не увидит ни одной задачи.`)) return;
+    state.settings.guests = guests().filter((x) => x !== g);
+    for (const t of state.tasks) {
+      if (!t.shared) continue;
+      t.shared = t.shared.map(String).filter((x) => x !== String(g.id));
+      if (!t.shared.length) delete t.shared;
+    }
+  } else return;
+  save();
+  renderPeople();
+  render();
+});
+
 // ---------- действия ----------
 function complete(id) {
   const t = byId(id);
@@ -632,9 +770,10 @@ function complete(id) {
     const cur = byId(id);
     if (!cur) { render(); return; }
     cur.doneAt = new Date().toISOString();
+    if (myName) cur.doneBy = myName;
     save();
     render();
-    toast(`Выполнено: ${cur.title}`, () => { const u = byId(id); if (u) { u.doneAt = null; save(); render(); } });
+    toast(`Выполнено: ${cur.title}`, () => { const u = byId(id); if (u) { u.doneAt = null; delete u.doneBy; save(); render(); } });
   }, 800);
 }
 
@@ -686,6 +825,7 @@ board.addEventListener('click', (e) => {
 
   if (target.closest('[data-act="restore"]')) {
     t.doneAt = null;
+    delete t.doneBy;
     save();
     render();
     toast(`Возвращена в работу: ${t.title}`);
@@ -712,6 +852,20 @@ board.addEventListener('click', (e) => {
 
   const chip = target.closest('[data-cat]');
   if (chip) { t.cat = chip.dataset.cat; save(); render(); return; }
+
+  const sh = target.closest('[data-share]');
+  if (sh && isOwner()) {
+    const g = guests().find((x) => String(x.id) === sh.dataset.share);
+    if (!g) return;
+    if (hasTab(g, t)) { toast(`${g.name} видит всю вкладку «${TAB_NAME[t.tab]}». Изменить — в «Доступ» сверху.`); return; }
+    const ids = (t.shared || []).map(String);
+    t.shared = hasTask(g, t) ? ids.filter((x) => x !== String(g.id)) : ids.concat(String(g.id));
+    if (!t.shared.length) delete t.shared;
+    save();
+    render();
+    if (hasTask(g, t)) toast(`${g.name} получит задачу и сообщение от бота`);
+    return;
+  }
 
   const actEl = target.closest('[data-act]');
   const act = actEl && actEl.dataset.act;
